@@ -61,7 +61,7 @@ source .venv/bin/activate  # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 # Lancer le serveur
-python app.py
+python run.py
 ```
 Accédez au tableau de bord à l'adresse `http://localhost:5000`.
 

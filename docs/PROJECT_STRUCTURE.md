@@ -7,31 +7,24 @@ Ce document détaille l'organisation du dépôt Ergo Sensor, expliquant le rôle
 ## 📂 Arborescence du Système
 
 ```text
-c:\MSD_System\
-├── docs/                      # Documentation centralisée (Guide, IA, API, Rapports)
-├── static/                    # Actifs frontend (CSS, JS, Images, Polices)
-│   ├── dashboard.js           # Logique temps réel du tableau de bord
-│   ├── style.css              # Design Dark-Mode clinique
-│   └── 3d_view.js             # Rendu Three.js du squelette
-├── templates/                 # Modèles HTML (Jinja2)
-│   ├── index.html             # Tableau de bord principal
-│   ├── ai.html                # Interface d'analyse prédictive
-│   └── calibration.html       # Poste de travail d'étalonnage
-├── models/                    # Modèles d'IA sérialisés (.txt, .pkl) et métadonnées
-├── csv_data/                  # Base de données locale (Séries temporelles CSV)
-├── logs/                      # Journaux système et erreurs
-├── reports/                   # Rapports PDF cliniques générés
-├── app.py                     # Point d'entrée Flask et routage
-├── data_processor.py          # Orchestrateur central des flux de données
-├── ai_engine.py               # Moteur d'inférence LightGBM
-├── angle_math.py              # Noyau de calcul cinématique
-├── feature_extractor.py       # Générateur de vecteurs (75 features)
-├── rula_engine.py             # Moteur de notation RULA
-├── reba_engine.py             # Moteur de notation REBA
-├── firebase_listener.py       # Écouteur de flux IoT (Firebase RTDB)
-├── csv_logger.py              # Gestionnaire de persistance thread-safe
-├── report_generator.py        # Générateur de documents PDF
-└── retrain_v3.py              # Pipeline d'entraînement et optimisation Optuna
+Ergo_Sensor/
+├── src/ergo_sensor/
+│   ├── app.py                 # Factory/instance Flask et routes
+│   ├── config.py              # Configuration centralisée
+│   ├── ai/                    # Chargement IA et extraction de features
+│   ├── biomechanics/          # Angles, risque, RULA et REBA
+│   ├── services/              # Flux temps réel, Firebase et rapports
+│   └── storage/               # CSV et stockage Firebase
+├── static/                    # Actifs frontend (CSS, JS, images)
+├── templates/                 # Modèles HTML Jinja2
+├── tests/                     # Tests unitaires et d'intégration
+├── scripts/                   # Entraînement, évaluation et tests de charge
+├── models/                    # Modèles sérialisés et métadonnées
+├── docs/                      # Documentation technique
+├── csv_data/                  # Sessions CSV locales
+├── reports/                   # Rapports PDF générés
+├── run.py                     # Point d'entrée recommandé
+└── app.py                     # Point d'entrée compatible avec l'ancien usage
 ```
 
 ---
