@@ -10,6 +10,7 @@ class AIModels:
         self.ready = False
         self.meta = {}
         self.feature_cols = []
+        self.inference_mode = 'unavailable'
         try:
             self._load_models()
         except Exception as e:
@@ -27,6 +28,8 @@ class AIModels:
         # Keep metadata available, but disable native inference to prevent process
         # termination and allow the application to start safely.
         print("[WARN] Native LightGBM inference disabled for bundled model compatibility")
+        self.inference_mode = 'fallback'
+        self.ready = True
 
     # ─────────────────────────────────────────────────────────────────────────
     def predict(self, features_dict, explain=True):
@@ -34,18 +37,35 @@ class AIModels:
         Prediction complete a partir d'un dict de features.
         Retourne risk_score, condition, severite, anomalie, SHAP top joint.
         """
-        if not self.ready:
+        if not self.ready or self.inference_mode == 'fallback':
+            global_risk = float(features_dict.get('global_risk_score', 0.0))
+            joint_risk = max(
+                float(features_dict.get(name, 0.0))
+                for name in ('neck', 'trunk', 'shoulder', 'elbow', 'wrist', 'hip', 'knee')
+            )
+            risk_score = float(np.clip(0.7 * global_risk + 0.3 * np.clip(joint_risk / 90.0, 0.0, 1.0), 0.0, 1.0))
+            level = 'HIGH' if risk_score >= 0.80 else 'MODERATE' if risk_score >= 0.60 else 'LOW' if risk_score >= 0.40 else 'SAFE'
+            anomaly_probs = {
+                'Neck Hyperflexion': round(float(np.clip(features_dict.get('neck', 0.0) / 60.0, 0.0, 1.0)), 3),
+                'Shoulder Overextension': round(float(np.clip(features_dict.get('shoulder', 0.0) / 120.0, 0.0, 1.0)), 3),
+                'Wrist Strain': round(float(np.clip(features_dict.get('wrist', 0.0) / 45.0, 0.0, 1.0)), 3),
+                'Trunk Torsion': round(float(np.clip(features_dict.get('trunk', 0.0) / 90.0, 0.0, 1.0)), 3),
+                'Elbow Hyperextension': round(float(np.clip(features_dict.get('elbow', 0.0) / 150.0, 0.0, 1.0)), 3),
+            }
+            top_anomaly = max(anomaly_probs, key=anomaly_probs.get) if anomaly_probs else None
             return {
-                'risk_10d': 0.0,
-                'risk_level': 'SAFE',
-                'condition': 'normal',
-                'severity': 'low',
-                'anomaly_score': 0.0,
-                'anomaly_probs': {},
-                'top_anomaly': None,
+                'risk_10d': round(risk_score, 3),
+                'risk_level': level,
+                'condition': 'postural_risk' if risk_score >= 0.4 else 'normal',
+                'severity': 'high' if risk_score >= 0.8 else 'medium' if risk_score >= 0.4 else 'low',
+                'anomaly_score': round(max(anomaly_probs.values()) if anomaly_probs else 0.0, 3),
+                'anomaly_probs': anomaly_probs,
+                'top_anomaly': top_anomaly,
                 'critical_joint': None,
-                'current_risk': round(features_dict.get('global_risk_score', 0.0), 3),
+                'current_risk': round(global_risk, 3),
                 'body_parts': self.meta.get('body_parts', []),
+                'inference_mode': self.inference_mode,
+                'model_warning': 'Native LightGBM fallback; not a model prediction',
             }
         try:
             X = np.array(
@@ -124,4 +144,4 @@ class AIModels:
                 'top_anomaly':   None,
                 'critical_joint': None,
                 'error':         str(e),
-            }
+            }`n

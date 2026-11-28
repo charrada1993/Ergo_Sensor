@@ -18,3 +18,4 @@ dependencies = {file = ["requirements.txt"]}
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+python_files = ["test_api.py", "test_unit.py"]`n

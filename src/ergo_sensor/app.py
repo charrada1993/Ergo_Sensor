@@ -19,6 +19,9 @@ import csv
 import socket
 import base64
 import io
+import logging
+from datetime import datetime
+from werkzeug.utils import secure_filename
 from functools import wraps
 
 # ===============================
@@ -32,7 +35,18 @@ app = Flask(
     static_folder=str(PROJECT_ROOT / "static"),
 )
 app.config.from_object(Config)
-app.secret_key = 'your-secret-key-here-change-in-production'
+app.secret_key = app.config['SECRET_KEY']
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', '0') == '1',
+)
+
+logging.basicConfig(
+    level=os.environ.get('LOG_LEVEL', 'INFO'),
+    format='%(asctime)s %(levelname)s %(name)s %(message)s',
+)
+logger = logging.getLogger('ergo_sensor')
 
 socketio.init_app(app)
 
@@ -42,7 +56,7 @@ socketio.init_app(app)
 
 # Simple guard to prevent double loading (optional, safe with use_reloader=False)
 if not hasattr(app, '_ai_models_loaded'):
-    ai_models = AIModels(model_dir='models')
+    ai_models = AIModels(model_dir=str(PROJECT_ROOT / 'models'))
     print("[OK] AI Models loaded")
 
     data_processor = DataProcessor(Config, socketio, ai_models)
@@ -98,7 +112,7 @@ def login():
         role = request.form.get('role')
         assessment_method = request.form.get('assessment_method', 'rula')
 
-        if role == 'doctor' and email == 'doctor@exemple.com' and password == 'doctor123':
+        if role == 'doctor' and email == app.config['DOCTOR_EMAIL'] and password == app.config['DOCTOR_PASSWORD']:
             session['user_role'] = 'doctor'
             session['assessment_method'] = assessment_method
             if assessment_method == 'rula':
@@ -110,7 +124,7 @@ def login():
             else:
                 return redirect(url_for('rula_page'))
 
-        elif role == 'patient' and email == 'patient@exemple.com' and password == 'patient123':
+        elif role == 'patient' and email == 'patient@exemple.com' and password == app.config['PATIENT_PASSWORD']:
             session['user_role'] = 'patient'
             session['assessment_method'] = assessment_method
             return redirect(url_for('index'))
@@ -157,14 +171,17 @@ def ai_page():
 @app.route('/plots/<path:filename>')
 @login_required(role='doctor')
 def serve_plot(filename):
-    return send_from_directory('plots', filename)
+    safe = _safe_filename(filename)
+    if not safe:
+        abort(400)
+    return send_from_directory(str(PROJECT_ROOT / 'plots'), safe)
 
 
 @app.route('/api/ai-metrics')
 @login_required(role='doctor')
 def ai_metrics():
     import json, os
-    meta_path = 'models/model_metadata.json'
+    meta_path = PROJECT_ROOT / 'models' / 'model_metadata.json'
     if not os.path.exists(meta_path):
         return jsonify({'error': 'metrics not found'}), 404
     with open(meta_path) as f:
@@ -325,8 +342,23 @@ def get_time():
     return str(int(time.time()))
 
 
+def _sensor_api_authorized():
+    required_key = app.config.get('SENSOR_API_KEY')
+    if not required_key:
+        return True
+    return request.headers.get('X-API-Key') == required_key
+
+
+def _safe_filename(filename):
+    safe = secure_filename(filename)
+    return safe if safe and safe == filename else None
+
+
 @app.route('/api/data', methods=['POST'])
 def receive_data():
+    if not _sensor_api_authorized():
+        return jsonify({'error': 'Unauthorized sensor'}), 401
+
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
@@ -340,6 +372,9 @@ def receive_data():
 
     if not isinstance(sensor_id, str) or not sensor_id.strip():
         return jsonify({'error': 'Missing fields'}), 400
+    sensor_id = sensor_id.strip().upper()
+    if sensor_id not in app.config['EXPECTED_SENSORS']:
+        return jsonify({'error': 'Unknown sensor ID', 'sensor_id': sensor_id}), 400
     try:
         roll = float(roll)
         pitch = float(pitch)
@@ -349,9 +384,41 @@ def receive_data():
         return jsonify({'error': 'Invalid numeric fields'}), 400
     if not all([np.isfinite(v) for v in (roll, pitch, yaw, timestamp)]):
         return jsonify({'error': 'Invalid numeric fields'}), 400
+    if any(abs(v) > app.config['SENSOR_ANGLE_LIMIT_DEG'] for v in (roll, pitch, yaw)):
+        return jsonify({'error': 'Sensor angle outside valid range'}), 400
+    now = time.time()
+    if timestamp > now + app.config['SENSOR_TIMESTAMP_MAX_FUTURE_SEC']:
+        return jsonify({'error': 'Sensor timestamp too far in the future'}), 400
+    if timestamp < now - app.config['SENSOR_TIMESTAMP_MAX_AGE_SEC']:
+        return jsonify({'error': 'Sensor timestamp too old'}), 400
 
-    data_processor.process_incoming(sensor_id.strip().upper(), roll, pitch, yaw, timestamp)
+    data_processor.process_incoming(sensor_id, roll, pitch, yaw, timestamp)
     return jsonify({'status': 'ok'}), 200
+
+
+@app.route('/api/health', methods=['GET'])
+def health():
+    return jsonify({
+        'status': 'ok',
+        'service': 'ergo-sensor',
+        'timestamp': datetime.now().isoformat(),
+        'firebase': firebase_listener.status(),
+        'streaming': data_processor.is_streaming(),
+        'sensors': data_processor.get_sensor_status(),
+        'diagnostics': data_processor.get_diagnostics(),
+        'ai': {
+            'ready': ai_models.ready,
+            'inference_mode': ai_models.inference_mode,
+        },
+    }), 200
+
+
+@app.route('/api/angles/latest', methods=['GET'])
+def latest_angles():
+    payload = data_processor.get_latest_angles()
+    if not payload:
+        return jsonify({'error': 'No angles available'}), 404
+    return jsonify(payload), 200
 
 
 @app.route('/api/sensors', methods=['GET'])
@@ -403,10 +470,10 @@ def list_csv():
     for fname in all_filenames:
         in_local = fname in local_files
         in_firebase = fname in fb_meta
-        
+
         timestamp = None
         size = None
-        
+
         if in_local:
             timestamp = local_files[fname]['timestamp']
             size = local_files[fname]['size']
@@ -428,7 +495,8 @@ def list_csv():
 @app.route('/api/csv/delete/<filename>', methods=['DELETE'])
 @login_required(role='doctor')
 def delete_csv(filename):
-    if '..' in filename or filename.startswith('/'):
+    filename = _safe_filename(filename)
+    if not filename:
         abort(400)
 
     current_log = data_processor.get_current_log_filename()
@@ -461,19 +529,23 @@ def delete_csv(filename):
 @login_required(role='doctor')
 def get_latest_csv():
     custom_filename = request.args.get('filename')
+    if custom_filename:
+        custom_filename = _safe_filename(custom_filename)
+        if not custom_filename:
+            abort(400)
     fb_files = get_firebase_db_files('/files/csv') or []
     local_files = []
     if os.path.exists(Config.CSV_DIR):
         local_files = [f for f in os.listdir(Config.CSV_DIR) if f.endswith('.csv')]
     all_files = list(set(fb_files + local_files))
     all_files.sort(reverse=True)
-    
+
     if not all_files:
         return jsonify({'error': 'No CSV files'}), 404
-        
+
     latest_file = all_files[0]
     download_name = custom_filename or latest_file
-    
+
     if latest_file in fb_files:
         try:
             storage = FirebaseStorage(Config.FIREBASE_STORAGE_URL)
@@ -482,13 +554,16 @@ def get_latest_csv():
                 return send_file(io.BytesIO(file_bytes), download_name=download_name, as_attachment=True)
         except Exception as e:
             print(f"Error fetching CSV from Firebase: {e}")
-            
+
     return send_file(os.path.join(Config.CSV_DIR, latest_file), download_name=download_name, as_attachment=True)
 
 
 @app.route('/api/csv/download/<filename>', methods=['GET'])
 @login_required(role='doctor')
 def download_csv(filename):
+    filename = _safe_filename(filename)
+    if not filename:
+        abort(400)
     try:
         storage = FirebaseStorage(Config.FIREBASE_STORAGE_URL)
         file_bytes = storage.get_file('/files/csv', filename)
@@ -503,9 +578,10 @@ def download_csv(filename):
 @app.route('/api/csv/preview/<filename>', methods=['GET'])
 @login_required(role='doctor')
 def preview_csv(filename):
-    if '..' in filename or filename.startswith('/'):
+    filename = _safe_filename(filename)
+    if not filename:
         abort(400)
-    
+
     csv_data = None
     try:
         storage = FirebaseStorage(Config.FIREBASE_STORAGE_URL)
@@ -563,10 +639,10 @@ def list_reports():
     for fname in all_filenames:
         in_local = fname in local_files
         in_firebase = fname in fb_meta
-        
+
         timestamp = None
         size = None
-        
+
         if in_local:
             timestamp = local_files[fname]['timestamp']
             size = local_files[fname]['size']
@@ -588,7 +664,8 @@ def list_reports():
 @app.route('/api/reports/delete/<filename>', methods=['DELETE'])
 @login_required(role='doctor')
 def delete_report(filename):
-    if '..' in filename or filename.startswith('/'):
+    filename = _safe_filename(filename)
+    if not filename:
         abort(400)
 
     # Delete from Firebase
@@ -617,6 +694,9 @@ def delete_report(filename):
 @app.route('/api/reports/download/<filename>', methods=['GET'])
 @login_required(role='doctor')
 def download_report(filename):
+    filename = _safe_filename(filename)
+    if not filename:
+        abort(400)
     try:
         storage = FirebaseStorage(Config.FIREBASE_STORAGE_URL)
         file_bytes = storage.get_file('/files/reports', filename)
@@ -633,7 +713,7 @@ def download_report(filename):
 def generate_report():
     csv_file = None
     files = get_firebase_db_files('/files/csv')
-    
+
     if files:
         try:
             storage = FirebaseStorage(Config.FIREBASE_STORAGE_URL)
@@ -644,7 +724,7 @@ def generate_report():
                     f.write(file_bytes)
         except Exception as e:
             print(f"Error fetching CSV for report from Firebase: {e}")
-    
+
     if not csv_file or not os.path.exists(csv_file):
         local_files = [f for f in os.listdir(Config.CSV_DIR) if f.endswith('.csv')]
         local_files.sort(reverse=True)
@@ -652,8 +732,12 @@ def generate_report():
             return jsonify({'error': 'No data available'}), 404
         csv_file = os.path.join(Config.CSV_DIR, local_files[0])
 
-    pdf_file = report_gen.generate(csv_file)
-    return send_file(pdf_file, as_attachment=True)
+    try:
+        pdf_file = report_gen.generate(csv_file)
+        return send_file(pdf_file, as_attachment=True)
+    except Exception as exc:
+        logger.exception("Report generation failed")
+        return jsonify({'error': 'Report generation failed', 'details': str(exc)}), 500
 
 # ===============================
 # HELPER: GET LAN IP
@@ -693,4 +777,4 @@ if __name__ == '__main__':
         port=int(os.environ.get("PORT", 5000)),
         debug=False,
         use_reloader=False
-    )
+    )`n

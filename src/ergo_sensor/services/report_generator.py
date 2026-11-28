@@ -13,6 +13,7 @@ import os
 import io
 import warnings
 import base64
+from pathlib import Path
 from datetime import datetime
 from collections import Counter
 
@@ -107,7 +108,7 @@ def _draw_header_footer(canvas, doc, is_first):
     # accent stripe
     canvas.setFillColor(C_TEAL)
     canvas.rect(0, h - 1.6 * cm, w, 0.1 * cm, fill=1, stroke=0)
-    
+
     # footer
     canvas.setFillColor(C_NAVY)
     canvas.rect(0, 0, w, 1.2 * cm, fill=1, stroke=0)
@@ -202,7 +203,7 @@ def _styled_table(data_rows, col_widths, hdr_bg=C_GREY_LITE):
         ('BOTTOMPADDING',(0, 0), (-1, 0), 8),
         ('TOPPADDING',   (0, 0), (-1, 0), 8),
         ('LINEBELOW',    (0, 0), (-1, 0), 1.5, C_TEAL),
-        
+
         ('FONTNAME',     (0, 1), (-1, -1), 'Helvetica'),
         ('FONTSIZE',     (0, 1), (-1, -1), 9),
         ('TEXTCOLOR',    (0, 1), (-1, -1), C_GREY_DARK),
@@ -213,7 +214,7 @@ def _styled_table(data_rows, col_widths, hdr_bg=C_GREY_LITE):
     for i in range(1, len(data_rows)):
         if i % 2 == 0:
             style.add('BACKGROUND', (0, i), (-1, i), C_TABLE_ALT)
-            
+
     for r_idx, row in enumerate(data_rows):
         for c_idx, cell in enumerate(row):
             if isinstance(cell, str):
@@ -259,8 +260,9 @@ class ReportGenerator:
         if not _AI_AVAILABLE:
             return
         try:
-            self.ai_models = AIModels(model_dir='models')
-            if not self.ai_models.ready:
+            project_root = Path(__file__).resolve().parents[3]
+            self.ai_models = AIModels(model_dir=str(project_root / 'models'))
+            if not self.ai_models.ready and not self.ai_models.meta:
                 self.ai_models = None
         except Exception as e:
             print(f'[ReportGen] AI model load skipped: {e}')
@@ -277,11 +279,11 @@ class ReportGenerator:
 
         from collections import deque
         from ..ai.features import FeatureExtractor
-        
+
         extractor = FeatureExtractor({'feature_cols': self.ai_models.feature_cols})
 
         risk_10d_list, anomaly_score_list, joint_list, anomaly_probs_list = [], [], [], []
-        
+
         angle_w = deque(maxlen=60)
         risk_w = deque(maxlen=60)
         rula_l_w = deque(maxlen=60)
@@ -293,13 +295,13 @@ class ReportGenerator:
 
         for idx, (_, row) in enumerate(df.iterrows()):
             angle_w.append({c: row[c] for c in df.columns if 'deg' in c or 'Pitch' in c or 'Roll' in c or 'Yaw' in c})
-            
+
             rula_r = row.get('RULA_R_Final', 0.0)
             rula_l = row.get('RULA_L_Final', 0.0)
             reba_r = row.get('REBA_R_Final', 0.0)
             reba_l = row.get('REBA_L_Final', 0.0)
-            
-            risk_w.append(max(rula_r, rula_l, 0) / 7.0 * 0.5 + max(reba_r, reba_l, 0) / 11.0 * 0.5) 
+
+            risk_w.append(max(rula_r, rula_l, 0) / 7.0 * 0.5 + max(reba_r, reba_l, 0) / 11.0 * 0.5)
             rula_l_w.append(rula_l)
             rula_r_w.append(rula_r)
             reba_l_w.append(reba_l)
@@ -385,7 +387,7 @@ class ReportGenerator:
                     std=risk_10d.std(), p95=risk_10d.quantile(0.95),
                     time_high=(risk_10d > 0.8).sum() * 0.1
                 )
-            
+
             anomaly_score = ai_df['AI_Anomaly_Score'].dropna()
             if not anomaly_score.empty:
                 stats['ai_anomaly'] = dict(
@@ -397,20 +399,20 @@ class ReportGenerator:
             joints = ai_df['AI_Critical_Joint'].replace('', np.nan).dropna()
             if not joints.empty:
                 stats['ai_critical_joint'] = Counter(joints).most_common(5)
-                
+
             # Aggregate condition, severity, risk level
             conditions = ai_df['AI_Condition'].replace('unknown', np.nan).dropna()
             if not conditions.empty:
                 stats['ai_condition'] = Counter(conditions).most_common(1)[0][0]
-                
+
             severities = ai_df['AI_Severity'].replace('low', np.nan).dropna()
             if not severities.empty:
                 stats['ai_severity'] = Counter(severities).most_common(1)[0][0]
-                
+
             risk_levels = ai_df['AI_Risk_Level'].replace('SAFE', np.nan).dropna()
             if not risk_levels.empty:
                 stats['ai_risk_level'] = Counter(risk_levels).most_common(1)[0][0]
-                
+
             # Aggregate anomaly probabilities
             top_anomalies = Counter()
             for probs in ai_df['AI_Anomaly_Probs'].dropna():
@@ -463,7 +465,7 @@ class ReportGenerator:
                   onLaterPages=_on_later_pages)
 
         print(f'[ReportGen] PDF saved locally -> {pdf_path}')
-        
+
         # Upload to Firebase RTDB as Base64 using REST API
         try:
             from ..storage.firebase_storage import FirebaseStorage
@@ -488,7 +490,7 @@ class ReportGenerator:
     def _section_cover(self, df, stats):
         S = self._styles
         story = [Spacer(1, 4 * cm)]
-        
+
         # Cyber title
         story.append(Paragraph("<b>ERGO SENSOR</b>", ParagraphStyle(
             'CoverTitle', parent=self._styles['title'], fontSize=38, textColor=C_NAVY, spaceAfter=2, alignment=TA_LEFT
@@ -496,10 +498,10 @@ class ReportGenerator:
         story.append(Paragraph("Musculoskeletal Risk Assessment", ParagraphStyle(
             'CoverSub', parent=self._styles['subtitle'], fontSize=16, textColor=C_TEAL, spaceAfter=0.8*cm, alignment=TA_LEFT
         )))
-        
+
         # Divider
         story.append(HRFlowable(width='100%', thickness=2, color=C_TEAL, spaceBefore=0, spaceAfter=1*cm, hAlign='LEFT'))
-        
+
         # Data period
         if 'Timestamp' in df.columns and df['Timestamp'].notna().any():
             t_min = df['Timestamp'].min().strftime('%Y-%m-%d %H:%M:%S')
@@ -531,7 +533,7 @@ class ReportGenerator:
             ('TOPPADDING',   (0, 0), (-1, -1), 6),
         ]))
         story.append(t)
-        
+
         story.append(Spacer(1, 3 * cm))
 
         # Overall risk badge
@@ -548,12 +550,12 @@ class ReportGenerator:
         else:
             badge_text = 'LOW RISK'
             badge_color = C_OK
-            
+
         story.append(Paragraph("OVERALL RISK PROFILE", ParagraphStyle('RiskHdr', parent=self._styles['subtitle'], alignment=TA_LEFT, textColor=C_GREY_MID)))
         story.append(Paragraph(f"<b>{badge_text}</b>", ParagraphStyle(
             'RiskRating', parent=self._styles['title'], fontSize=32, textColor=badge_color, spaceAfter=2*cm, alignment=TA_LEFT
         )))
-        
+
         story.append(Spacer(1, 0.8 * cm))
 
         # AI Engine info table
@@ -769,7 +771,7 @@ class ReportGenerator:
             rows = [['Metric', '10-day Risk', 'Anomaly (IsoForest)']]
             rows.append(['Mean Score', f"{p['mean']:.3f}", f"{a.get('mean', 0.0):.3f}"])
             rows.append(['Peak Score', f"{p['max']:.3f}", f"{a.get('max', 0.0):.3f}"])
-            
+
             if 'ai_condition' in stats:
                 rows.append(['Predicted Condition', str(stats['ai_condition']).replace('_', ' ').title(), ''])
             if 'ai_severity' in stats:
@@ -860,22 +862,22 @@ class ReportGenerator:
             if not risk_series.empty and 'Timestamp' in df.columns:
                 valid_idx = risk_series.index
                 fig, ax = plt.subplots(figsize=(9, 3.5))
-                
+
                 # Plot Risk 10d
                 ax.plot(df.loc[valid_idx, 'Timestamp'], risk_series,
                         lw=1.2, color='#E84545', label='10-day Risk Forecast')
-                
+
                 # Plot Anomaly if available
                 if anomaly_series is not None and not anomaly_series.dropna().empty:
                     valid_idx_a = anomaly_series.dropna().index
                     ax.plot(df.loc[valid_idx_a, 'Timestamp'], anomaly_series.dropna(),
                             lw=0.8, color='#0D7377', linestyle='--', label='Anomaly Score')
-                
+
                 ax.axhline(0.8, color='#E84545', ls=':', lw=1, alpha=0.5, label='High Risk (0.8)')
                 ax.fill_between(df.loc[valid_idx, 'Timestamp'], risk_series, 0,
                                 where=risk_series >= 0.8,
                                 alpha=0.1, color='#E84545')
-                                
+
                 ax.set_title('AI Postural Risk & Anomaly Tracking')
                 ax.set_xlabel('Time')
                 ax.set_ylabel('Score (0.0 to 1.0)')
@@ -1077,4 +1079,4 @@ class ReportGenerator:
             'and validated by a qualified healthcare professional before implementation.',
             S['small']
         ))
-        return story
+        return story`n

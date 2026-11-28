@@ -1,5 +1,7 @@
 import time
 import os
+import math
+from datetime import datetime
 from threading import Lock
 from collections import deque
 from ..biomechanics.angles import compute_joint_angles, set_reference
@@ -40,6 +42,12 @@ class DataProcessor:
 
         self._last_emit = 0.0   # throttle: emit at most 10 times per second
         self.EMIT_INTERVAL = 0.1  # seconds
+        self._latest_angles = None
+        self._latest_payload = None
+        self._received_frames = 0
+        self._rejected_frames = 0
+        self._throttled_frames = 0
+        self._last_frame_time = None  # seconds
 
     def set_ai_models(self, ai_models):
         self.ai_models = ai_models
@@ -54,9 +62,23 @@ class DataProcessor:
         return True
 
     def process_incoming(self, sensor_id, roll, pitch, yaw, sensor_timestamp):
-        if sensor_id:
-            sensor_id = sensor_id.upper()
+        sensor_id = str(sensor_id).strip().upper() if sensor_id is not None else ''
         with self.lock:
+            self._received_frames += 1
+            if not sensor_id or sensor_id not in getattr(self.config, 'EXPECTED_SENSORS', []):
+                self._rejected_frames += 1
+                return
+            values = (roll, pitch, yaw, sensor_timestamp)
+            try:
+                values = tuple(float(v) for v in values)
+            except (TypeError, ValueError):
+                self._rejected_frames += 1
+                return
+            roll, pitch, yaw, sensor_timestamp = values
+            if not all(math.isfinite(v) for v in values) or any(abs(v) > 180.0 for v in values[:3]):
+                self._rejected_frames += 1
+                return
+            self._last_frame_time = time.time()
             print(f"[RECV] {sensor_id}: roll={roll:.4f}, pitch={pitch:.4f}, yaw={yaw:.4f}")
             self.last_seen[sensor_id] = time.time()
             self.sensor_buffer[sensor_id] = (roll, pitch, yaw, sensor_timestamp)
@@ -100,6 +122,7 @@ class DataProcessor:
             # Default to 0.1s interval to allow 10Hz processing
             emit_interval = getattr(self, 'EMIT_INTERVAL', 0.1)
             if now - self._last_emit < emit_interval:
+                self._throttled_frames += 1
                 return
             self._last_emit = now
 
@@ -109,6 +132,10 @@ class DataProcessor:
             print(f"[DEBUG] Angles: {angles}")
             if not angles:
                 return
+            self._latest_angles = {
+                'timestamp': datetime.now().isoformat(),
+                'angles': angles,
+            }
 
             self.angle_window.append(angles)
 
@@ -220,7 +247,7 @@ class DataProcessor:
                         self.reba_r_window,
                         current_time
                     )
-                
+
                     ai_pred = self.ai_models.predict(features_dict, explain=False)
                     print(f"[AI] {ai_pred}")
                 except Exception as e:
@@ -288,6 +315,7 @@ class DataProcessor:
             }
             if ai_pred is not None:
                 payload['ai_predictions'] = ai_pred
+            self._latest_payload = payload
 
             self.socketio.emit('angles', payload)
             self.socketio.sleep(0)
@@ -306,6 +334,22 @@ class DataProcessor:
                 }
                 for sid in self.config.EXPECTED_SENSORS
             ]
+
+    def get_latest_angles(self):
+        with self.lock:
+            return dict(self._latest_payload) if self._latest_payload else None
+
+    def get_diagnostics(self):
+        with self.lock:
+            return {
+                'received_frames': self._received_frames,
+                'rejected_frames': self._rejected_frames,
+                'throttled_frames': self._throttled_frames,
+                'last_frame_at': datetime.fromtimestamp(self._last_frame_time).isoformat()
+                if self._last_frame_time else None,
+                'angle_window_size': len(self.angle_window),
+                'streaming': self.csv_logger is not None and self.csv_logger.file is not None,
+            }
 
     def start_streaming(self):
         with self.lock:
@@ -327,4 +371,4 @@ class DataProcessor:
         with self.lock:
             if self.csv_logger and self.csv_logger.filename:
                 return os.path.basename(self.csv_logger.filename)
-            return None
+            return None`n

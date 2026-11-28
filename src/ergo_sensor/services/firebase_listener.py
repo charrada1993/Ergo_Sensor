@@ -2,6 +2,7 @@ import threading
 import time
 import os
 import json
+import math
 import firebase_admin
 from firebase_admin import credentials, db
 
@@ -24,6 +25,12 @@ class FirebaseListener:
         self._sensor_cache = {}
         # Track last forwarded timestamp per sensor to deduplicate
         self._last_forwarded_ts = {}
+        self.status_info = {
+            'configured': False,
+            'connected': False,
+            'last_event_at': None,
+            'error': None,
+        }
 
     def start(self, cred_path, database_url):
         """Initialize Firebase and start listening in a background thread."""
@@ -34,17 +41,23 @@ class FirebaseListener:
                 cred = credentials.Certificate(cred_dict)
                 print("[OK] Firebase initialized using FIREBASE_CREDS_JSON")
             except Exception as e:
+                self.status_info['error'] = f'Invalid FIREBASE_CREDS_JSON: {e}'
                 print(f"[ERROR] Failed to parse FIREBASE_CREDS_JSON: {e}")
                 return
         elif os.path.exists(cred_path):
             cred = credentials.Certificate(cred_path)
             print(f"[OK] Firebase initialized using {cred_path}")
         else:
+            self.status_info['error'] = 'Credentials missing'
             print(f"[ERROR] Firebase credentials not found at {cred_path} and FIREBASE_CREDS_JSON is missing.")
             return
-
+        self.status_info['configured'] = True
         if not firebase_admin._apps:
-            firebase_admin.initialize_app(cred, {'databaseURL': database_url})
+            try:
+                firebase_admin.initialize_app(cred, {'databaseURL': database_url})
+            except Exception as exc:
+                self.status_info['error'] = str(exc)
+                return
         self.running = True
         self.thread = threading.Thread(target=self._listen)
         self.thread.daemon = True
@@ -60,6 +73,14 @@ class FirebaseListener:
         yaw       = data.get('yaw')
         timestamp = data.get('timestamp', time.time())
         if roll is None or pitch is None or yaw is None:
+            return
+        try:
+            roll, pitch, yaw, timestamp = map(float, (roll, pitch, yaw, timestamp))
+        except (TypeError, ValueError):
+            return
+        if not all(math.isfinite(v) and abs(v) <= 180 for v in (roll, pitch, yaw)):
+            return
+        if not math.isfinite(timestamp):
             return
 
         # Deduplicate: skip if this exact timestamp was already forwarded
@@ -92,6 +113,8 @@ class FirebaseListener:
 
             def stream_handler(message):
                 self._last_event_time = time.time()
+                self.status_info['connected'] = True
+                self.status_info['last_event_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
                 try:
                     path = message.path
                     data = message.data
@@ -152,6 +175,7 @@ class FirebaseListener:
                 except TypeError:
                     listener = ref.listen(stream_handler)
                 print("[Firebase] Stream started.")
+                self.status_info['connected'] = True
 
                 # Watchdog: reconnect if no events arrive for SILENCE_TIMEOUT
                 while self.running:
@@ -179,3 +203,12 @@ class FirebaseListener:
         self.running = False
         if self.thread:
             self.thread.join(timeout=5)
+
+    def status(self):
+        result = dict(self.status_info)
+        result['running'] = self.running
+        if self.running and getattr(self, '_last_event_time', None):
+            result['silence_seconds'] = round(time.time() - self._last_event_time, 1)
+        else:
+            result['silence_seconds'] = None
+        return result`n
