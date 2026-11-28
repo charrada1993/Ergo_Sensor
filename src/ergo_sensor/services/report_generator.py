@@ -1079,4 +1079,4 @@ class ReportGenerator:
             'and validated by a qualified healthcare professional before implementation.',
             S['small']
         ))
-        return story`n
+        return story

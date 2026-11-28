@@ -144,4 +144,4 @@ class AIModels:
                 'top_anomaly':   None,
                 'critical_joint': None,
                 'error':         str(e),
-            }`n
+            }

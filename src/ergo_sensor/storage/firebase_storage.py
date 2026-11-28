@@ -125,4 +125,4 @@ class FirebaseStorage:
                 return result
         except Exception as e:
             print(f"[FirebaseStorage] Error getting files metadata under {path}: {e}")
-        return {}`n
+        return {}
