@@ -125,4 +125,4 @@ These items require infrastructure or deployment credentials rather than applica
 5. Run calibration and sensor-combination tests with real hardware.
 6. Replace native model fallback with validated compatible LightGBM artifacts.
 7. Configure persistent storage and automated backups.
-8. Run the system integration suite after deployment.`n
+8. Run the system integration suite after deployment.

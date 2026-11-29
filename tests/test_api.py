@@ -60,4 +60,4 @@ def test_latest_angles_after_data():
             'timestamp': time.time(),
         }).status_code == 200
     response = client.get('/api/angles/latest')
-    assert response.status_code == 200`n
+    assert response.status_code == 200

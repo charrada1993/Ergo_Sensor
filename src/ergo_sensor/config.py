@@ -63,4 +63,4 @@ class Config:
 
     # Ensure directories exist
     for d in [CSV_DIR, REPORTS_DIR, LOGS_DIR]:
-        os.makedirs(d, exist_ok=True)`n
+        os.makedirs(d, exist_ok=True)

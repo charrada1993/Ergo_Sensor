@@ -371,4 +371,4 @@ class DataProcessor:
         with self.lock:
             if self.csv_logger and self.csv_logger.filename:
                 return os.path.basename(self.csv_logger.filename)
-            return None`n
+            return None

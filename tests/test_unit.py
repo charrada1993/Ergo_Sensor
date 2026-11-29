@@ -64,4 +64,4 @@ def test_feature_extractor_returns_expected_fields():
         0,
     )
     assert features['neck'] == 20.0
-    assert features['trunk'] == 15.0`n
+    assert features['trunk'] == 15.0

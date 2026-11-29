@@ -211,4 +211,4 @@ class FirebaseListener:
             result['silence_seconds'] = round(time.time() - self._last_event_time, 1)
         else:
             result['silence_seconds'] = None
-        return result`n
+        return result
