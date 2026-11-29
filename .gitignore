@@ -75,3 +75,7 @@ csv_data/
 .env
 .venv_ergo/
 
+# PlatformIO firmware build artifacts and local credentials
+.pio/
+firmware/esp32-c3-mpu9250/include/secrets.h
+

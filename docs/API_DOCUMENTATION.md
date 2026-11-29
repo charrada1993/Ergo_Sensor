@@ -18,10 +18,13 @@ Used by ESP32 sensors or synthetic generators to push raw orientation data.
   "sensor_id": "NECK",
   "roll": 10.5,
   "pitch": -5.2,
-  "yaw": 0.0,
-  "timestamp": 1685863200000
+  "yaw": 0.0
 }
 ```
+
+`timestamp` is optional; when omitted, the server records the ingestion time.
+If supplied, it must be Unix epoch time in seconds (UTC), optionally with
+fractional seconds. Do not send milliseconds.
 
 ### 2. Sensor Status
 `GET /api/sensors`
